@@ -73,6 +73,7 @@ class HomePage extends StatelessWidget {
               title: Text("Chat"),
               onTap: (){
                 Navigator.pop(context);
+                Navigator.pushNamed(context, '/ai_chat');
               },
             ),
             Divider(
