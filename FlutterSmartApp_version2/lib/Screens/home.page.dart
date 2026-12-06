@@ -1,0 +1,139 @@
+import 'package:flutter/material.dart';
+
+class HomePage extends StatelessWidget {
+  const HomePage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.purple,
+        centerTitle: true,
+        title: Text(
+          "Home Page",
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 30,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ),
+      drawer: Drawer(
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            DrawerHeader(
+                decoration: BoxDecoration(gradient: LinearGradient(
+                    colors: [Colors.lightBlue,Colors.green],
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter)),
+                child:Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CircleAvatar(
+                      backgroundImage: AssetImage("images/avatar.jpg"),
+                      radius: 30,
+                    ),
+                    Text(
+                        "Salma Foulah",
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontStyle: FontStyle.italic),
+                    ),
+                    Text(
+                      "s.foulah@gmail.com",
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 20,
+                          fontStyle: FontStyle.italic),
+                    )
+                  ],
+                ),
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.home,
+                color: Colors.indigo,
+              ),
+              title: Text("Covid Tracker"),
+              onTap: (){
+                Navigator.pop(context);
+              },
+            ),
+            Divider(
+              height: 20,
+              color: Colors.purple,
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.chat,
+                color: Colors.blue,
+              ),
+              title: Text("Chat"),
+              onTap: (){
+                Navigator.pop(context);
+              },
+            ),
+            Divider(
+              height: 20,
+              color: Colors.purple,
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.account_circle,
+                color: Colors.orange,
+              ),
+              title: Text("Profile"),
+              onTap: (){
+                Navigator.pop(context);
+              },
+            ),
+            Divider(
+              height: 20,
+              color: Colors.purple,
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.settings,
+                color: Colors.teal,
+              ),
+              title: Text("Settings"),
+              onTap: (){
+                Navigator.pop(context);
+              },
+            ),
+            Divider(
+              height: 20,
+              color: Colors.purple,
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.logout,
+                color: Colors.pink,
+              ),
+              title: Text("Logout"),
+              onTap: (){
+                Navigator.pop(context);
+              },
+            ),
+            Divider(
+              height: 20,
+              color: Colors.purple,
+            ),
+          ],
+        ),
+      ),
+      body: Center(
+        child: Text(
+          'Welcome to the home page',
+          style: TextStyle(
+            color: Colors.purple,
+            fontSize: 30,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ),
+    );
+  }
+}

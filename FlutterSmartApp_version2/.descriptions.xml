@@ -1,0 +1,3 @@
+<inspections profile="Android Resources Validation"><group name="Android" path=""><inspection shortName="AndroidDomInspection" defaultSeverity="ERROR" displayName="Android Resources Validation" enabled="true" language="XML" pluginId="org.jetbrains.android" pluginVersion="253.32098.37.2534.15336583" isGlobalTool="false">&lt;html&gt;&lt;body&gt;
+  Validates resource references inside Android XML files.
+&lt;!-- tooltip end --&gt;&lt;p&gt;&lt;small&gt;Inspection ID: AndroidDomInspection&lt;/small&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</inspection></group></inspections>
