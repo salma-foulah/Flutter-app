@@ -1,16 +1,27 @@
+﻿import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../api_config.dart';
+import '../pdf_picker.dart';
+
 /// Un message de la conversation ("user" ou "assistant").
+/// Les rÃ©ponses fondÃ©es sur le PDF gardent leurs sources (pages du document).
 class ChatMessage {
   final String role;
   String content;
+  List<Map<String, dynamic>> sources;
+  bool isError;
 
-  ChatMessage({required this.role, required this.content});
+  ChatMessage({
+    required this.role,
+    required this.content,
+    this.sources = const [],
+    this.isError = false,
+  });
 
   Map<String, String> toJson() => {'role': role, 'content': content};
 }
@@ -23,15 +34,15 @@ class AIChatPage extends StatefulWidget {
 }
 
 class _AIChatPageState extends State<AIChatPage> {
-  // Émulateur Android : 10.0.2.2 ; Windows / Web : 127.0.0.1
-  // (pour un téléphone réel, remplace par l'IP de ton PC, ex. http://192.168.1.20:8000)
-  static String get _baseUrl =>
-      (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
-          ? 'http://10.0.2.2:8000'
-          : 'http://127.0.0.1:8000';
-
-  // Nombre maximum de messages renvoyés à Ollama (évite un contexte trop gros)
+  // Nombre maximum de messages renvoyÃ©s Ã  Ollama (Ã©vite un contexte trop gros)
   static const int _maxHistory = 20;
+
+  // Questions d'exemple du sujet (texte, schÃ©ma, infographie)
+  static const List<String> _suggestions = [
+    "En quelle annÃ©e l'EMSI a-t-elle Ã©tÃ© crÃ©Ã©e et dans quelle ville ?",
+    "D'aprÃ¨s le schÃ©ma des formations, combien de filiÃ¨res principales sont prÃ©sentÃ©es et lesquelles ?",
+    "D'aprÃ¨s l'infographie EMSI, combien y a-t-il de campus, de centres de carriÃ¨res et d'Ã©lÃ¨ves ingÃ©nieurs en formation ?",
+  ];
 
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -42,39 +53,60 @@ class _AIChatPageState extends State<AIChatPage> {
   bool _stoppedByUser = false;
   http.Client? _client;
 
-  // Choix du modèle
-  List<String> _models = ['llama3.2'];
-  String _selectedModel = 'llama3.2';
+  // Choix du modÃ¨le
+  List<String> _models = ['gemma3'];
+  String _selectedModel = 'gemma3';
 
   // Historique Supabase
   String? _conversationId;
   List<Map<String, dynamic>> _conversations = [];
 
+  // PDF importÃ© : informations renvoyÃ©es par GET /documents/{id}
+  Map<String, dynamic>? _doc;
+  bool _uploading = false;
+  bool _useVision = true; // analyser les images et infographies (plus lent)
+  bool _useDocument = true; // rÃ©pondre Ã  partir du PDF quand il est prÃªt
+  Timer? _pollTimer;
+
   SupabaseClient get _db => Supabase.instance.client;
   bool get _canPersist => _db.auth.currentUser != null;
+
+  String get _status => (_doc?['status'] ?? '') as String;
+  bool get _isReady => _status == 'ready';
+  bool get _isIndexing => _status == 'processing' || _status == 'embedding';
+
+  // Le chat s'appuie sur le PDF seulement s'il est prÃªt et que l'option est active
+  bool get _ragActive => _useDocument && _isReady;
 
   @override
   void initState() {
     super.initState();
     _loadModels();
     _loadConversations();
+    _loadLatestDocument();
   }
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
     _client?.close();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _showSnack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
   // ---------------------------------------------------------------------------
-  // 4. Sélection du modèle
+  // SÃ©lection du modÃ¨le
   // ---------------------------------------------------------------------------
   Future<void> _loadModels() async {
     try {
       final response = await http
-          .get(Uri.parse('$_baseUrl/models'))
+          .get(Uri.parse('$apiBaseUrl/models'))
           .timeout(const Duration(seconds: 10));
       if (response.statusCode != 200 || !mounted) return;
 
@@ -85,7 +117,7 @@ class _AIChatPageState extends State<AIChatPage> {
       setState(() {
         _models = models;
         if (!models.contains(_selectedModel)) {
-          // "llama3.2" -> "llama3.2:latest"
+          // "gemma3" -> "gemma3:latest" (le modÃ¨le de la mÃªme famille installÃ©)
           _selectedModel = models.firstWhere(
             (m) => m.startsWith(_selectedModel),
             orElse: () => models.first,
@@ -93,26 +125,112 @@ class _AIChatPageState extends State<AIChatPage> {
         }
       });
     } catch (e) {
-      debugPrint('Impossible de charger les modèles : $e');
+      debugPrint('Impossible de charger les modÃ¨les : $e');
     }
   }
 
   // ---------------------------------------------------------------------------
-  // 1 + 3. Envoi du message avec historique et réponse en streaming
+  // PDF : reprise du dernier PDF, import, suivi de l'indexation
   // ---------------------------------------------------------------------------
-  Future<void> _sendMessage() async {
-    final question = _controller.text.trim();
+  Future<void> _loadLatestDocument() async {
+    try {
+      final response = await http
+          .get(Uri.parse('$apiBaseUrl/documents'))
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200 || !mounted) return;
+
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      final docs = List<Map<String, dynamic>>.from(data['documents'] as List);
+      if (docs.isEmpty) return;
+
+      setState(() => _doc = docs.first); // le plus rÃ©cent
+      if (_isIndexing) _startPolling();
+    } catch (e) {
+      debugPrint('Impossible de lire les documents : $e');
+    }
+  }
+
+  Future<void> _pickAndUpload() async {
+    if (_uploading || _isIndexing) return;
+
+    final pdf = await pickPdf();
+    if (pdf == null) return; // annulÃ©, ou fichier illisible
+
+    setState(() => _uploading = true);
+    try {
+      final request =
+          http.MultipartRequest('POST', Uri.parse('$apiBaseUrl/documents'))
+            ..fields['vision'] = _useVision ? 'auto' : 'off'
+            ..files.add(http.MultipartFile.fromBytes(
+              'file',
+              pdf.bytes,
+              filename: pdf.name,
+            ));
+
+      // Le serveur rÃ©pond tout de suite (202) puis indexe en arriÃ¨re-plan
+      final streamed = await request.send().timeout(const Duration(minutes: 3));
+      final response = await http.Response.fromStream(streamed);
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+
+      if (response.statusCode != 202 && response.statusCode != 200) {
+        throw Exception(body['detail'] ?? 'Erreur ${response.statusCode}');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _doc = Map<String, dynamic>.from(body as Map);
+        _useDocument = true;
+      });
+      _startPolling();
+    } catch (e) {
+      _showSnack(
+          'Import impossible : ${e.toString().replaceFirst('Exception: ', '')}');
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer =
+        Timer.periodic(const Duration(seconds: 2), (_) => _pollStatus());
+  }
+
+  Future<void> _pollStatus() async {
+    final id = _doc?['id'];
+    if (id == null) return;
+    try {
+      final response = await http.get(Uri.parse('$apiBaseUrl/documents/$id'));
+      if (response.statusCode != 200 || !mounted) return;
+
+      final data = Map<String, dynamic>.from(
+          jsonDecode(utf8.decode(response.bodyBytes)) as Map);
+      setState(() => _doc = data);
+
+      if (!_isIndexing) _pollTimer?.cancel(); // ready ou error
+    } catch (e) {
+      debugPrint('Suivi de l\'indexation impossible : $e');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Envoi d'un message : avec le PDF (/rag/stream) ou sans (/chat/stream)
+  // ---------------------------------------------------------------------------
+  Future<void> _sendMessage([String? preset]) async {
+    final question = (preset ?? _controller.text).trim();
     if (question.isEmpty || _isStreaming) return;
 
+    final useDocument = _ragActive; // dÃ©cidÃ© au moment de l'envoi
     _controller.clear();
+
+    final previous = _messages
+        .where((m) => !m.isError && m.content.isNotEmpty)
+        .toList();
     final userMsg = ChatMessage(role: 'user', content: question);
     final botMsg = ChatMessage(role: 'assistant', content: '');
 
-    // Historique envoyé à Ollama = messages précédents + la nouvelle question
-    final history = [..._messages, userMsg];
-    final toSend = history.length > _maxHistory
-        ? history.sublist(history.length - _maxHistory)
-        : history;
+    List<ChatMessage> lastOf(List<ChatMessage> list, int n) =>
+        list.length > n ? list.sublist(list.length - n) : list;
 
     setState(() {
       _messages.add(userMsg);
@@ -130,12 +248,24 @@ class _AIChatPageState extends State<AIChatPage> {
     var failed = false;
 
     try {
-      final request = http.Request('POST', Uri.parse('$_baseUrl/chat/stream'))
+      final Map<String, dynamic> body = useDocument
+          ? {
+              'doc_id': _doc!['id'],
+              'question': question,
+              'model': _selectedModel,
+              'history': lastOf(previous, 6).map((m) => m.toJson()).toList(),
+            }
+          : {
+              'model': _selectedModel,
+              'messages': lastOf([...previous, userMsg], _maxHistory)
+                  .map((m) => m.toJson())
+                  .toList(),
+            };
+      final path = useDocument ? '/rag/stream' : '/chat/stream';
+
+      final request = http.Request('POST', Uri.parse('$apiBaseUrl$path'))
         ..headers['Content-Type'] = 'application/json'
-        ..body = jsonEncode({
-          'model': _selectedModel,
-          'messages': toSend.map((m) => m.toJson()).toList(),
-        });
+        ..body = jsonEncode(body);
 
       final response =
           await client.send(request).timeout(const Duration(seconds: 130));
@@ -144,7 +274,7 @@ class _AIChatPageState extends State<AIChatPage> {
         throw Exception('Erreur du serveur : ${response.statusCode}');
       }
 
-      // Le serveur envoie une ligne JSON par événement : {"token": "..."}
+      // Une ligne JSON par Ã©vÃ©nement : {"sources": [...]}, {"token": "..."}, {"error": "..."}
       final lines = response.stream
           .transform(utf8.decoder)
           .transform(const LineSplitter());
@@ -157,7 +287,10 @@ class _AIChatPageState extends State<AIChatPage> {
         if (data['error'] != null) {
           throw Exception(data['error']);
         }
-
+        if (data['sources'] != null) {
+          setState(() => botMsg.sources =
+              List<Map<String, dynamic>>.from(data['sources'] as List));
+        }
         final token = data['token'] as String?;
         if (token != null) {
           setState(() => botMsg.content += token);
@@ -170,7 +303,9 @@ class _AIChatPageState extends State<AIChatPage> {
         if (mounted) {
           setState(() {
             final prefix = botMsg.content.isEmpty ? '' : '\n\n';
-            botMsg.content += '$prefix⚠️ Erreur : $e';
+            botMsg.content +=
+                '$prefixâš ï¸ ${e.toString().replaceFirst('Exception: ', '')}';
+            botMsg.isError = true;
           });
         }
       }
@@ -180,12 +315,12 @@ class _AIChatPageState extends State<AIChatPage> {
       if (mounted) setState(() => _isStreaming = false);
     }
 
-    // Arrêt avant le premier mot : on retire la bulle vide
+    // ArrÃªt avant le premier mot : on retire la bulle vide
     if (botMsg.content.isEmpty && mounted) {
       setState(() => _messages.remove(botMsg));
     }
 
-    // 5. Sauvegarde de la réponse (si elle est complète ou arrêtée par l'utilisateur)
+    // Sauvegarde de la rÃ©ponse (si elle est complÃ¨te ou arrÃªtÃ©e par l'utilisateur)
     if (!failed && botMsg.content.isNotEmpty) {
       _saveMessage(conversationId, botMsg);
     }
@@ -199,14 +334,13 @@ class _AIChatPageState extends State<AIChatPage> {
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
-        _scrollController
-            .jumpTo(_scrollController.position.maxScrollExtent);
+        _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
       }
     });
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Historique dans Supabase
+  // Historique dans Supabase
   // ---------------------------------------------------------------------------
   Future<String?> _ensureConversation(String firstQuestion) async {
     if (_conversationId != null) return _conversationId;
@@ -214,7 +348,7 @@ class _AIChatPageState extends State<AIChatPage> {
 
     try {
       final title = firstQuestion.length > 40
-          ? '${firstQuestion.substring(0, 40)}…'
+          ? '${firstQuestion.substring(0, 40)}â€¦'
           : firstQuestion;
 
       final row = await _db
@@ -227,7 +361,7 @@ class _AIChatPageState extends State<AIChatPage> {
       _loadConversations();
       return _conversationId;
     } catch (e) {
-      debugPrint('Création de la conversation impossible : $e');
+      debugPrint('CrÃ©ation de la conversation impossible : $e');
       return null;
     }
   }
@@ -284,10 +418,7 @@ class _AIChatPageState extends State<AIChatPage> {
       });
       _scrollToBottom();
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Impossible de charger la conversation : $e')),
-      );
+      _showSnack('Impossible de charger la conversation : $e');
     }
   }
 
@@ -310,42 +441,173 @@ class _AIChatPageState extends State<AIChatPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Interface : bulles de conversation
+  // Affichage d'une source : image de la page du PDF + extrait utilisÃ©
   // ---------------------------------------------------------------------------
-  Widget _buildBubble(ChatMessage m, bool isLast) {
-    final isUser = m.role == 'user';
-    final isWaiting = !isUser && m.content.isEmpty && _isStreaming && isLast;
+  void _showSource(Map<String, dynamic> source) {
+    final page = source['page'];
+    final imageUrl = '$apiBaseUrl/documents/${_doc!['id']}/pages/$page';
 
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.78,
-        ),
-        decoration: BoxDecoration(
-          color: isUser ? Colors.indigo : Colors.grey.shade200,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(16),
-            topRight: const Radius.circular(16),
-            bottomLeft: Radius.circular(isUser ? 16 : 4),
-            bottomRight: Radius.circular(isUser ? 4 : 16),
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Page $page Â· ${source['type']}'),
+        content: SizedBox(
+          width: 500,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                InteractiveViewer(
+                  child: Image.network(
+                    imageUrl,
+                    loadingBuilder: (context, child, progress) =>
+                        progress == null
+                            ? child
+                            : const Padding(
+                                padding: EdgeInsets.all(24),
+                                child: Center(
+                                    child: CircularProgressIndicator()),
+                              ),
+                    errorBuilder: (context, error, stack) =>
+                        const Text('Image de la page indisponible.'),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Extrait utilisÃ©',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                SelectableText((source['excerpt'] ?? '') as String),
+              ],
+            ),
           ),
         ),
-        child: isWaiting
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : SelectableText(
-                m.content,
-                style: TextStyle(
-                  fontSize: 16,
-                  color: isUser ? Colors.white : Colors.black87,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fermer'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Interface
+  // ---------------------------------------------------------------------------
+  Widget _buildDocumentCard() {
+    final total = (_doc?['pages_total'] ?? 0) as int;
+    final done = (_doc?['pages_done'] ?? 0) as int;
+    final warnings = (_doc?['warnings'] as List?) ?? const [];
+    final busy = _uploading || _isIndexing;
+
+    Widget status;
+    if (_doc == null) {
+      status = const Text(
+        'Aucun PDF importÃ© : le chat rÃ©pond sans document.',
+        style: TextStyle(fontSize: 13),
+      );
+    } else if (_status == 'error') {
+      status = Text(
+        (_doc!['error'] ?? 'Erreur pendant l\'indexation.') as String,
+        style: const TextStyle(color: Colors.red, fontSize: 13),
+      );
+    } else if (_isReady) {
+      final counts = (_doc!['counts'] as Map?) ?? const {};
+      status = Text(
+        'âœ” PrÃªt : $total pages, ${_doc!['chunks']} extraits '
+        '(texte ${counts['texte'] ?? 0}, tableaux ${counts['tableau'] ?? 0}, '
+        'images ${counts['image'] ?? 0})',
+        style: const TextStyle(fontSize: 13),
+      );
+    } else {
+      final isEmbedding = _status == 'embedding';
+      status = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isEmbedding
+                ? 'Calcul des vecteursâ€¦'
+                : 'Lecture des pages : $done / $total',
+            style: const TextStyle(fontSize: 13),
+          ),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: (!isEmbedding && total > 0) ? done / total : null,
+          ),
+        ],
+      );
+    }
+
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  _isReady ? Icons.check_circle : Icons.picture_as_pdf,
+                  color: _isReady ? Colors.green : Colors.indigo,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    (_doc?['name'] ?? 'Document PDF') as String,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                FilledButton.icon(
+                  onPressed: busy ? null : _pickAndUpload,
+                  icon: _uploading
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.upload_file),
+                  label: Text(_doc == null ? 'Importer un PDF' : 'Changer'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            status,
+            if (warnings.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'âš ï¸ ${warnings.length} avertissement(s) : ${warnings.last}',
+                  style: const TextStyle(fontSize: 12, color: Colors.orange),
                 ),
               ),
+            if (_isReady)
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'RÃ©pondre Ã  partir du PDF',
+                  style: TextStyle(fontSize: 13),
+                ),
+                value: _useDocument,
+                onChanged: (value) => setState(() => _useDocument = value),
+              ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Analyser les images et infographies Ã  l\'import (plus lent)',
+                style: TextStyle(fontSize: 13),
+              ),
+              value: _useVision,
+              onChanged:
+                  busy ? null : (value) => setState(() => _useVision = value),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -374,11 +636,120 @@ class _AIChatPageState extends State<AIChatPage> {
             ),
           ),
           IconButton(
-            tooltip: 'Actualiser les modèles',
+            tooltip: 'Actualiser les modÃ¨les',
             icon: const Icon(Icons.refresh),
             onPressed: _isStreaming ? null : _loadModels,
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return SingleChildScrollView(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Text(
+              _ragActive
+                  ? 'Pose une question sur le PDF, par exemple :'
+                  : 'Pose ta premiÃ¨re question ðŸ‘‹\n'
+                      '(ou importe un PDF ci-dessus pour l\'interroger)',
+              style: const TextStyle(fontSize: 16, color: Colors.grey),
+              textAlign: TextAlign.center,
+            ),
+            if (_ragActive) const SizedBox(height: 12),
+            if (_ragActive)
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: _suggestions
+                    .map((q) => ActionChip(
+                          label: Text(q, style: const TextStyle(fontSize: 12)),
+                          onPressed: () => _sendMessage(q),
+                        ))
+                    .toList(),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBubble(ChatMessage m, bool isLast) {
+    final isUser = m.role == 'user';
+    final isWaiting = !isUser && m.content.isEmpty && _isStreaming && isLast;
+
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.85,
+        ),
+        decoration: BoxDecoration(
+          color: isUser
+              ? Colors.indigo
+              : (m.isError ? Colors.red.shade50 : Colors.grey.shade200),
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(16),
+            topRight: const Radius.circular(16),
+            bottomLeft: Radius.circular(isUser ? 16 : 4),
+            bottomRight: Radius.circular(isUser ? 4 : 16),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (isWaiting)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              SelectableText(
+                m.content,
+                style: TextStyle(
+                  fontSize: 16,
+                  color: isUser ? Colors.white : Colors.black87,
+                ),
+              ),
+            if (m.sources.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Sources (touche pour voir la page) :',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                runSpacing: 0,
+                children: m.sources
+                    .map((s) => ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(
+                            s['type'] == 'image'
+                                ? Icons.image
+                                : (s['type'] == 'tableau'
+                                    ? Icons.table_chart
+                                    : Icons.article),
+                            size: 16,
+                          ),
+                          label: Text(
+                            'p. ${s['page']} Â· ${s['type']}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          onPressed: () => _showSource(s),
+                        ))
+                    .toList(),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -396,13 +767,15 @@ class _AIChatPageState extends State<AIChatPage> {
                 maxLines: 4,
                 textInputAction: TextInputAction.send,
                 onSubmitted: (_) => _sendMessage(),
-                decoration: const InputDecoration(
-                  hintText: 'Pose ta question…',
-                  border: OutlineInputBorder(
+                decoration: InputDecoration(
+                  hintText: _ragActive
+                      ? 'Question sur le PDFâ€¦'
+                      : 'Pose ta questionâ€¦',
+                  border: const OutlineInputBorder(
                     borderRadius: BorderRadius.all(Radius.circular(24)),
                   ),
                   contentPadding:
-                      EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 ),
               ),
             ),
@@ -410,12 +783,12 @@ class _AIChatPageState extends State<AIChatPage> {
             CircleAvatar(
               backgroundColor: Colors.indigo,
               child: IconButton(
-                tooltip: _isStreaming ? 'Arrêter' : 'Envoyer',
+                tooltip: _isStreaming ? 'ArrÃªter' : 'Envoyer',
                 icon: Icon(
                   _isStreaming ? Icons.stop : Icons.send,
                   color: Colors.white,
                 ),
-                onPressed: _isStreaming ? _stopStreaming : _sendMessage,
+                onPressed: _isStreaming ? _stopStreaming : () => _sendMessage(),
               ),
             ),
           ],
@@ -518,15 +891,11 @@ class _AIChatPageState extends State<AIChatPage> {
       endDrawer: _buildHistoryDrawer(),
       body: Column(
         children: [
+          _buildDocumentCard(),
           _buildModelSelector(),
           Expanded(
             child: _messages.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Pose ta première question 👋',
-                      style: TextStyle(fontSize: 16, color: Colors.grey),
-                    ),
-                  )
+                ? _buildEmptyState()
                 : ListView.builder(
                     controller: _scrollController,
                     padding: const EdgeInsets.all(16),

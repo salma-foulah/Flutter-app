@@ -1,13 +1,19 @@
+import asyncio
 import json
 from typing import List, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+import rag
+from index_documents import resolve_model
+from settings import CHAT_MODEL, MAX_PDF_MB, OLLAMA_BASE_URL
+
 app = FastAPI()
+rag.load_existing()   # recharge les brochures déjà indexées
 
 # CORS : nécessaire uniquement si tu lances Flutter Web (navigateur).
 # Pour le TP, on autorise tout ; en production, limite à ton domaine.
@@ -19,10 +25,9 @@ app.add_middleware(
 )
 
 # Modèle utilisé par défaut si Flutter n'en précise pas
-DEFAULT_MODEL = "llama3.2"
+DEFAULT_MODEL = CHAT_MODEL
 
 # Adresses locales du serveur Ollama
-OLLAMA_BASE_URL = "http://localhost:11434"
 OLLAMA_CHAT_URL = f"{OLLAMA_BASE_URL}/api/chat"
 OLLAMA_TAGS_URL = f"{OLLAMA_BASE_URL}/api/tags"
 
@@ -94,14 +99,14 @@ async def list_models():
         for m in data.get("models", [])
         if "embed" not in m["name"].lower()
     ]
-    return {"models": names, "default": DEFAULT_MODEL}
+    return {"models": names, "default": await asyncio.to_thread(resolve_model, DEFAULT_MODEL)}
 
 
 # Endpoint du chatbot (réponse complète, avec historique)
 @app.post("/chat")
 async def chat(request: ChatRequest):
     payload = {
-        "model": request.model or DEFAULT_MODEL,
+        "model": await asyncio.to_thread(resolve_model, request.model or DEFAULT_MODEL),
         "messages": build_messages(request),
         "stream": False,
     }
@@ -129,7 +134,7 @@ async def chat(request: ChatRequest):
 @app.post("/chat/stream")
 async def chat_stream(request: ChatRequest):
     payload = {
-        "model": request.model or DEFAULT_MODEL,
+        "model": await asyncio.to_thread(resolve_model, request.model or DEFAULT_MODEL),
         "messages": build_messages(request),
         "stream": True,
     }
@@ -173,3 +178,77 @@ async def chat_stream(request: ChatRequest):
             yield ndjson({"error": "Réponse Ollama invalide"})
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
+
+
+# =============================================================================
+# Chatbot EMSI : charger une brochure PDF puis l'interroger (RAG)
+# =============================================================================
+class RagRequest(BaseModel):
+    doc_id: str
+    question: str
+    model: Optional[str] = None
+    history: List[Message] = []
+
+
+# Charger la brochure : la réponse est immédiate (202), l'indexation continue en arrière-plan
+@app.post("/documents", status_code=202)
+async def upload_document(
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+    vision: str = Form("auto"),          # auto | all | off
+):
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Le fichier doit être un PDF")
+    data = await file.read()
+    if not data.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Fichier PDF invalide")
+    if len(data) > MAX_PDF_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"PDF trop lourd (max {MAX_PDF_MB} Mo)")
+    if vision not in ("auto", "all", "off"):
+        vision = "auto"
+
+    doc_id = rag.create_document(file.filename, data, vision)
+    background.add_task(rag.run_indexing, doc_id)
+    return rag.get_document(doc_id)
+
+
+@app.get("/documents")
+def list_documents():
+    return {"documents": rag.list_documents()}
+
+
+# État d'avancement (Flutter l'interroge toutes les 2 secondes)
+@app.get("/documents/{doc_id}")
+def get_document(doc_id: str):
+    doc = rag.get_document(doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document introuvable")
+    return doc
+
+
+@app.delete("/documents/{doc_id}")
+def delete_document(doc_id: str):
+    if not rag.delete_document(doc_id):
+        raise HTTPException(status_code=404, detail="Document introuvable")
+    return {"deleted": doc_id}
+
+
+# Image d'une page du PDF : sert à afficher la source dans Flutter
+@app.get("/documents/{doc_id}/pages/{page}")
+def get_page_image(doc_id: str, page: int):
+    path = rag.page_image(doc_id, page)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Page introuvable")
+    return FileResponse(path, media_type="image/jpeg")
+
+
+# Poser une question sur la brochure : sources d'abord, puis réponse en streaming
+@app.post("/rag/stream")
+async def rag_chat_stream(request: RagRequest):
+    if not request.question.strip():
+        raise HTTPException(status_code=400, detail="La question ne doit pas être vide")
+    history = [{"role": m.role, "content": m.content} for m in request.history]
+    return StreamingResponse(
+        rag.rag_stream(request.doc_id, request.question, request.model, history),
+        media_type="application/x-ndjson",
+    )

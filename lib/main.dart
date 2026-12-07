@@ -20,12 +20,14 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      initialRoute: '/register',
+      initialRoute: Supabase.instance.client.auth.currentSession != null
+          ? '/home'
+          : '/register',
       routes: {
         '/login' : (context)=>LoginPage(),
         '/home' : (context)=>HomePage(),
         '/register' : (context)=>RegisterPage(),
-        '/ai_chat' :(context)=>AIChatPage(),
+        '/ai_chat' :(context)=>const AIChatPage(),
       },
     );
   }

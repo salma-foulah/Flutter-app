@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
@@ -42,7 +43,7 @@ class HomePage extends StatelessWidget {
                         fontStyle: FontStyle.italic),
                     ),
                     Text(
-                      "s.foulah@gmail.com",
+                      Supabase.instance.client.auth.currentUser?.email ?? "",
                       style: TextStyle(
                           color: Colors.white,
                           fontSize: 20,
@@ -114,8 +115,12 @@ class HomePage extends StatelessWidget {
                 color: Colors.pink,
               ),
               title: Text("Logout"),
-              onTap: (){
-                Navigator.pop(context);
+              onTap: () async {
+                // On garde le navigator avant de fermer le Drawer
+                final navigator = Navigator.of(context);
+                navigator.pop();
+                await Supabase.instance.client.auth.signOut();
+                navigator.pushNamedAndRemoveUntil('/login', (route) => false);
               },
             ),
             Divider(
