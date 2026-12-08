@@ -58,6 +58,16 @@ Un seul écran de chat, **Chat** (Drawer), qui sert à deux usages :
 - **RAG** : la question est vectorisée, les 6 extraits les plus proches sont donnés au LLM avec la consigne de **répondre uniquement avec eux et de citer les pages** ; Flutter reçoit d'abord les sources, puis la réponse mot par mot (NDJSON).
 - **Indexation en arrière-plan** : `POST /documents` répond tout de suite (202) ; Flutter interroge `GET /documents/{id}` toutes les 2 secondes pour la progression. L'index est sauvegardé dans `ollama_backend/data/` et rechargé au redémarrage.
 
+## Comprendre les « sources »
+
+Une source est un **extrait du PDF qui a réellement servi à construire la réponse**. Chaque pastille (« p. 4 · image ») indique la page et la façon dont l'extrait a été produit :
+
+- **texte** : lu directement dans le texte du PDF ;
+- **tableau** : tableau détecté dans la page, mis en lignes « colonne | colonne » ;
+- **image** : description écrite par le modèle de vision (Gemma) à partir de l'image de la page (infographies, schémas).
+
+Comment elles sont trouvées : la question est transformée en vecteur ; le backend compare ce vecteur à celui de chaque extrait (similarité cosinus) et garde les 6 plus proches ; ces extraits sont donnés au modèle, qui doit répondre uniquement avec eux. Si le modèle estime qu'ils ne répondent pas à la question (hors sujet, information absente), il l'indique et **aucune source n'est affichée**. Variable `RAG_MIN_SCORE` (0 à 1) : en dessous de ce score de proximité, la question est jugée sans rapport avec le document sans même interroger le modèle (0 = désactivé).
+
 ## Endpoints FastAPI
 
 | Méthode | Route | Rôle |
@@ -72,5 +82,5 @@ Un seul écran de chat, **Chat** (Drawer), qui sert à deux usages :
 | DELETE | `/documents/{id}` | Supprimer une brochure |
 | POST | `/rag/stream` | Question sur la brochure : sources puis réponse |
 
-Variables d'environnement : `CHAT_MODEL`, `EMBED_MODEL`, `VISION_MODEL`, `VISION_MAX_PAGES` (20), `RAG_TOP_K` (6), `OLLAMA_BASE_URL`.
+Variables d'environnement : `CHAT_MODEL`, `EMBED_MODEL`, `VISION_MODEL`, `VISION_MAX_PAGES` (20), `RAG_TOP_K` (6), `RAG_MIN_SCORE` (0), `OLLAMA_BASE_URL`.
 Adresse du backend dans Flutter (`lib/api_config.dart`) : `10.0.2.2:8000` (émulateur Android), `127.0.0.1:8000` (Web / Windows).

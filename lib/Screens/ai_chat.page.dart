@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -9,7 +9,7 @@ import '../api_config.dart';
 import '../pdf_picker.dart';
 
 /// Un message de la conversation ("user" ou "assistant").
-/// Les rÃ©ponses fondÃ©es sur le PDF gardent leurs sources (pages du document).
+/// Les réponses fondées sur le PDF gardent leurs sources (pages du document).
 class ChatMessage {
   final String role;
   String content;
@@ -34,14 +34,14 @@ class AIChatPage extends StatefulWidget {
 }
 
 class _AIChatPageState extends State<AIChatPage> {
-  // Nombre maximum de messages renvoyÃ©s Ã  Ollama (Ã©vite un contexte trop gros)
+  // Nombre maximum de messages renvoyés à Ollama (évite un contexte trop gros)
   static const int _maxHistory = 20;
 
-  // Questions d'exemple du sujet (texte, schÃ©ma, infographie)
+  // Questions d'exemple du sujet (texte, schéma, infographie)
   static const List<String> _suggestions = [
-    "En quelle annÃ©e l'EMSI a-t-elle Ã©tÃ© crÃ©Ã©e et dans quelle ville ?",
-    "D'aprÃ¨s le schÃ©ma des formations, combien de filiÃ¨res principales sont prÃ©sentÃ©es et lesquelles ?",
-    "D'aprÃ¨s l'infographie EMSI, combien y a-t-il de campus, de centres de carriÃ¨res et d'Ã©lÃ¨ves ingÃ©nieurs en formation ?",
+    "En quelle année l'EMSI a-t-elle été créée et dans quelle ville ?",
+    "D'après le schéma des formations, combien de filières principales sont présentées et lesquelles ?",
+    "D'après l'infographie EMSI, combien y a-t-il de campus, de centres de carrières et d'élèves ingénieurs en formation ?",
   ];
 
   final TextEditingController _controller = TextEditingController();
@@ -53,7 +53,7 @@ class _AIChatPageState extends State<AIChatPage> {
   bool _stoppedByUser = false;
   http.Client? _client;
 
-  // Choix du modÃ¨le
+  // Choix du modèle
   List<String> _models = ['gemma3'];
   String _selectedModel = 'gemma3';
 
@@ -61,11 +61,11 @@ class _AIChatPageState extends State<AIChatPage> {
   String? _conversationId;
   List<Map<String, dynamic>> _conversations = [];
 
-  // PDF importÃ© : informations renvoyÃ©es par GET /documents/{id}
+  // PDF importé : informations renvoyées par GET /documents/{id}
   Map<String, dynamic>? _doc;
   bool _uploading = false;
   bool _useVision = true; // analyser les images et infographies (plus lent)
-  bool _useDocument = true; // rÃ©pondre Ã  partir du PDF quand il est prÃªt
+  bool _useDocument = true; // répondre à partir du PDF quand il est prêt
   Timer? _pollTimer;
 
   SupabaseClient get _db => Supabase.instance.client;
@@ -75,7 +75,7 @@ class _AIChatPageState extends State<AIChatPage> {
   bool get _isReady => _status == 'ready';
   bool get _isIndexing => _status == 'processing' || _status == 'embedding';
 
-  // Le chat s'appuie sur le PDF seulement s'il est prÃªt et que l'option est active
+  // Le chat s'appuie sur le PDF seulement s'il est prêt et que l'option est active
   bool get _ragActive => _useDocument && _isReady;
 
   @override
@@ -101,7 +101,7 @@ class _AIChatPageState extends State<AIChatPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // SÃ©lection du modÃ¨le
+  // Sélection du modèle
   // ---------------------------------------------------------------------------
   Future<void> _loadModels() async {
     try {
@@ -117,7 +117,7 @@ class _AIChatPageState extends State<AIChatPage> {
       setState(() {
         _models = models;
         if (!models.contains(_selectedModel)) {
-          // "gemma3" -> "gemma3:latest" (le modÃ¨le de la mÃªme famille installÃ©)
+          // "gemma3" -> "gemma3:latest" (le modèle de la même famille installé)
           _selectedModel = models.firstWhere(
             (m) => m.startsWith(_selectedModel),
             orElse: () => models.first,
@@ -125,7 +125,7 @@ class _AIChatPageState extends State<AIChatPage> {
         }
       });
     } catch (e) {
-      debugPrint('Impossible de charger les modÃ¨les : $e');
+      debugPrint('Impossible de charger les modèles : $e');
     }
   }
 
@@ -143,7 +143,7 @@ class _AIChatPageState extends State<AIChatPage> {
       final docs = List<Map<String, dynamic>>.from(data['documents'] as List);
       if (docs.isEmpty) return;
 
-      setState(() => _doc = docs.first); // le plus rÃ©cent
+      setState(() => _doc = docs.first); // le plus récent
       if (_isIndexing) _startPolling();
     } catch (e) {
       debugPrint('Impossible de lire les documents : $e');
@@ -154,7 +154,7 @@ class _AIChatPageState extends State<AIChatPage> {
     if (_uploading || _isIndexing) return;
 
     final pdf = await pickPdf();
-    if (pdf == null) return; // annulÃ©, ou fichier illisible
+    if (pdf == null) return; // annulé, ou fichier illisible
 
     setState(() => _uploading = true);
     try {
@@ -167,7 +167,7 @@ class _AIChatPageState extends State<AIChatPage> {
               filename: pdf.name,
             ));
 
-      // Le serveur rÃ©pond tout de suite (202) puis indexe en arriÃ¨re-plan
+      // Le serveur répond tout de suite (202) puis indexe en arrière-plan
       final streamed = await request.send().timeout(const Duration(minutes: 3));
       final response = await http.Response.fromStream(streamed);
       final body = jsonDecode(utf8.decode(response.bodyBytes));
@@ -220,7 +220,7 @@ class _AIChatPageState extends State<AIChatPage> {
     final question = (preset ?? _controller.text).trim();
     if (question.isEmpty || _isStreaming) return;
 
-    final useDocument = _ragActive; // dÃ©cidÃ© au moment de l'envoi
+    final useDocument = _ragActive; // décidé au moment de l'envoi
     _controller.clear();
 
     final previous = _messages
@@ -274,7 +274,7 @@ class _AIChatPageState extends State<AIChatPage> {
         throw Exception('Erreur du serveur : ${response.statusCode}');
       }
 
-      // Une ligne JSON par Ã©vÃ©nement : {"sources": [...]}, {"token": "..."}, {"error": "..."}
+      // Une ligne JSON par événement : {"sources": [...]}, {"token": "..."}, {"error": "..."}
       final lines = response.stream
           .transform(utf8.decoder)
           .transform(const LineSplitter());
@@ -304,7 +304,7 @@ class _AIChatPageState extends State<AIChatPage> {
           setState(() {
             final prefix = botMsg.content.isEmpty ? '' : '\n\n';
             botMsg.content +=
-                '$prefixâš ï¸ ${e.toString().replaceFirst('Exception: ', '')}';
+                '$prefix⚠️ ${e.toString().replaceFirst('Exception: ', '')}';
             botMsg.isError = true;
           });
         }
@@ -315,12 +315,12 @@ class _AIChatPageState extends State<AIChatPage> {
       if (mounted) setState(() => _isStreaming = false);
     }
 
-    // ArrÃªt avant le premier mot : on retire la bulle vide
+    // Arrêt avant le premier mot : on retire la bulle vide
     if (botMsg.content.isEmpty && mounted) {
       setState(() => _messages.remove(botMsg));
     }
 
-    // Sauvegarde de la rÃ©ponse (si elle est complÃ¨te ou arrÃªtÃ©e par l'utilisateur)
+    // Sauvegarde de la réponse (si elle est complète ou arrêtée par l'utilisateur)
     if (!failed && botMsg.content.isNotEmpty) {
       _saveMessage(conversationId, botMsg);
     }
@@ -348,7 +348,7 @@ class _AIChatPageState extends State<AIChatPage> {
 
     try {
       final title = firstQuestion.length > 40
-          ? '${firstQuestion.substring(0, 40)}â€¦'
+          ? '${firstQuestion.substring(0, 40)}…'
           : firstQuestion;
 
       final row = await _db
@@ -361,7 +361,7 @@ class _AIChatPageState extends State<AIChatPage> {
       _loadConversations();
       return _conversationId;
     } catch (e) {
-      debugPrint('CrÃ©ation de la conversation impossible : $e');
+      debugPrint('Création de la conversation impossible : $e');
       return null;
     }
   }
@@ -441,7 +441,7 @@ class _AIChatPageState extends State<AIChatPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // Affichage d'une source : image de la page du PDF + extrait utilisÃ©
+  // Affichage d'une source : image de la page du PDF + extrait utilisé
   // ---------------------------------------------------------------------------
   void _showSource(Map<String, dynamic> source) {
     final page = source['page'];
@@ -450,7 +450,7 @@ class _AIChatPageState extends State<AIChatPage> {
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Page $page Â· ${source['type']}'),
+        title: Text('Page $page · ${source['type']}'),
         content: SizedBox(
           width: 500,
           child: SingleChildScrollView(
@@ -473,8 +473,13 @@ class _AIChatPageState extends State<AIChatPage> {
                   ),
                 ),
                 const SizedBox(height: 12),
+                Text(
+                  'Proximité avec ta question : ${source['score']} (1 = identique)',
+                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+                const SizedBox(height: 8),
                 const Text(
-                  'Extrait utilisÃ©',
+                  'Extrait utilisé',
                   style: TextStyle(fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 4),
@@ -505,7 +510,7 @@ class _AIChatPageState extends State<AIChatPage> {
     Widget status;
     if (_doc == null) {
       status = const Text(
-        'Aucun PDF importÃ© : le chat rÃ©pond sans document.',
+        'Aucun PDF importé : le chat répond sans document.',
         style: TextStyle(fontSize: 13),
       );
     } else if (_status == 'error') {
@@ -516,7 +521,7 @@ class _AIChatPageState extends State<AIChatPage> {
     } else if (_isReady) {
       final counts = (_doc!['counts'] as Map?) ?? const {};
       status = Text(
-        'âœ” PrÃªt : $total pages, ${_doc!['chunks']} extraits '
+        '✔ Prêt : $total pages, ${_doc!['chunks']} extraits '
         '(texte ${counts['texte'] ?? 0}, tableaux ${counts['tableau'] ?? 0}, '
         'images ${counts['image'] ?? 0})',
         style: const TextStyle(fontSize: 13),
@@ -528,7 +533,7 @@ class _AIChatPageState extends State<AIChatPage> {
         children: [
           Text(
             isEmbedding
-                ? 'Calcul des vecteursâ€¦'
+                ? 'Calcul des vecteurs…'
                 : 'Lecture des pages : $done / $total',
             style: const TextStyle(fontSize: 13),
           ),
@@ -580,7 +585,7 @@ class _AIChatPageState extends State<AIChatPage> {
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
-                  'âš ï¸ ${warnings.length} avertissement(s) : ${warnings.last}',
+                  '⚠️ ${warnings.length} avertissement(s) : ${warnings.last}',
                   style: const TextStyle(fontSize: 12, color: Colors.orange),
                 ),
               ),
@@ -589,7 +594,7 @@ class _AIChatPageState extends State<AIChatPage> {
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 title: const Text(
-                  'RÃ©pondre Ã  partir du PDF',
+                  'Répondre à partir du PDF',
                   style: TextStyle(fontSize: 13),
                 ),
                 value: _useDocument,
@@ -599,7 +604,7 @@ class _AIChatPageState extends State<AIChatPage> {
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: const Text(
-                'Analyser les images et infographies Ã  l\'import (plus lent)',
+                'Analyser les images et infographies à l\'import (plus lent)',
                 style: TextStyle(fontSize: 13),
               ),
               value: _useVision,
@@ -636,7 +641,7 @@ class _AIChatPageState extends State<AIChatPage> {
             ),
           ),
           IconButton(
-            tooltip: 'Actualiser les modÃ¨les',
+            tooltip: 'Actualiser les modèles',
             icon: const Icon(Icons.refresh),
             onPressed: _isStreaming ? null : _loadModels,
           ),
@@ -654,7 +659,7 @@ class _AIChatPageState extends State<AIChatPage> {
             Text(
               _ragActive
                   ? 'Pose une question sur le PDF, par exemple :'
-                  : 'Pose ta premiÃ¨re question ðŸ‘‹\n'
+                  : 'Pose ta première question 👋\n'
                       '(ou importe un PDF ci-dessus pour l\'interroger)',
               style: const TextStyle(fontSize: 16, color: Colors.grey),
               textAlign: TextAlign.center,
@@ -740,7 +745,7 @@ class _AIChatPageState extends State<AIChatPage> {
                             size: 16,
                           ),
                           label: Text(
-                            'p. ${s['page']} Â· ${s['type']}',
+                            'p. ${s['page']} · ${s['type']}',
                             style: const TextStyle(fontSize: 12),
                           ),
                           onPressed: () => _showSource(s),
@@ -769,8 +774,8 @@ class _AIChatPageState extends State<AIChatPage> {
                 onSubmitted: (_) => _sendMessage(),
                 decoration: InputDecoration(
                   hintText: _ragActive
-                      ? 'Question sur le PDFâ€¦'
-                      : 'Pose ta questionâ€¦',
+                      ? 'Question sur le PDF…'
+                      : 'Pose ta question…',
                   border: const OutlineInputBorder(
                     borderRadius: BorderRadius.all(Radius.circular(24)),
                   ),
@@ -783,7 +788,7 @@ class _AIChatPageState extends State<AIChatPage> {
             CircleAvatar(
               backgroundColor: Colors.indigo,
               child: IconButton(
-                tooltip: _isStreaming ? 'ArrÃªter' : 'Envoyer',
+                tooltip: _isStreaming ? 'Arrêter' : 'Envoyer',
                 icon: Icon(
                   _isStreaming ? Icons.stop : Icons.send,
                   color: Colors.white,

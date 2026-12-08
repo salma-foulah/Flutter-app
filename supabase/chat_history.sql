@@ -45,3 +45,10 @@ create policy "messages: création propriétaire"
     exists (select 1 from public.chat_conversations c
             where c.id = conversation_id and c.user_id = (select auth.uid()))
   );
+
+-- Droits d'accès (indispensables : sans eux l'API répond 403 même avec les règles RLS ci-dessus).
+-- Seuls les utilisateurs connectés (authenticated) ont accès, jamais les visiteurs (anon).
+grant select, insert, delete on public.chat_conversations to authenticated;
+grant select, insert on public.chat_messages to authenticated;
+revoke truncate, references, trigger on public.chat_conversations from anon, authenticated;
+revoke truncate, references, trigger on public.chat_messages from anon, authenticated;

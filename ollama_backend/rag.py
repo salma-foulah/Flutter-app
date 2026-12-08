@@ -18,7 +18,7 @@ from typing import Optional
 import httpx
 
 from index_documents import index_pdf, ollama_embed, resolve_model, short_error
-from settings import CHAT_MODEL, DATA_DIR, EMBED_MODEL, OLLAMA_BASE_URL, TOP_K
+from settings import CHAT_MODEL, DATA_DIR, EMBED_MODEL, MIN_SCORE, OLLAMA_BASE_URL, TOP_K
 from vector_store import VectorStore
 
 DOCS: dict = {}          # id -> informations affichées dans Flutter
@@ -31,9 +31,27 @@ SYSTEM_PROMPT = (
     "Les extraits de type « image » sont des descriptions d'infographies et de schémas ; "
     "ceux de type « tableau » contiennent des données structurées. "
     "Cite toujours la page source entre parenthèses, par exemple (p. 4). "
-    "Si l'information n'est pas dans les extraits, dis que tu ne la trouves pas dans la brochure. "
+    "Si les extraits ne permettent pas de répondre (question sans rapport avec la brochure, ou "
+    "information absente), commence ta réponse par " + "[HORS_BROCHURE]" + " suivi d'une courte "
+    "phrase disant que tu ne trouves pas l'information dans la brochure, sans citer de page. "
+    "Dans tous les autres cas, n'écris jamais ce marqueur. "
     "Réponds en français, de façon claire et concise."
 )
+
+# Marqueur écrit par le modèle quand les extraits ne répondent pas à la question : le serveur le
+# retire et n'envoie alors AUCUNE source (une source doit avoir réellement servi à répondre).
+OFF_TOPIC_MARKER = "[HORS_BROCHURE]"
+NOT_FOUND_TEXT = "Je ne trouve pas d'information à ce sujet dans le document."
+
+
+def marker_state(buffer: str):
+    """Début de la réponse : "off" (le marqueur est là), "on" (réponse normale) ou None (trop tôt)."""
+    start = buffer.lstrip()
+    if start.startswith(OFF_TOPIC_MARKER):
+        return "off"
+    if OFF_TOPIC_MARKER.startswith(start):      # début possible du marqueur : on attend la suite
+        return None
+    return "on"
 
 
 def ndjson(obj: dict) -> str:
@@ -176,8 +194,14 @@ async def rag_stream(doc_id: str, question: str, model: Optional[str], history: 
                                f"Vérifie que le modèle d'embeddings est installé."})
         return
 
-    hits = STORES[doc_id].search(query_vector, TOP_K)
-    yield ndjson({"sources": unique_sources(hits)})
+    # 1) les extraits les plus proches de la question ; 2) on écarte ceux qui sont trop éloignés
+    hits = [h for h in STORES[doc_id].search(query_vector, TOP_K) if h["score"] >= MIN_SCORE]
+    if not hits:
+        yield ndjson({"sources": []})
+        yield ndjson({"token": NOT_FOUND_TEXT})
+        yield ndjson({"done": True})
+        return
+    sources = unique_sources(hits)
 
     chat_model = await asyncio.to_thread(resolve_model, model or CHAT_MODEL)
     payload = {"model": chat_model, "stream": True,
@@ -191,6 +215,7 @@ async def rag_stream(doc_id: str, question: str, model: Optional[str], history: 
                     body = (await response.aread()).decode("utf-8", errors="ignore")
                     yield ndjson({"error": f"Ollama ({response.status_code}) : {body}"})
                     return
+                buffer, decided = "", False
                 async for raw in response.aiter_lines():
                     if not raw:
                         continue
@@ -199,10 +224,29 @@ async def rag_stream(doc_id: str, question: str, model: Optional[str], history: 
                         yield ndjson({"error": data["error"]})
                         return
                     token = data.get("message", {}).get("content", "")
-                    if token:
+                    if token and decided:
                         yield ndjson({"token": token})
+                    elif token:
+                        # on lit le début de la réponse avant d'envoyer les sources :
+                        # si le modèle écrit le marqueur, la question est hors sujet
+                        buffer += token
+                        state = marker_state(buffer)
+                        if state == "off":
+                            yield ndjson({"sources": []})
+                            rest = buffer.lstrip()[len(OFF_TOPIC_MARKER):].lstrip()
+                            if rest:
+                                yield ndjson({"token": rest})
+                            decided = True
+                        elif state == "on":
+                            yield ndjson({"sources": sources})
+                            yield ndjson({"token": buffer})
+                            decided = True
                     if data.get("done"):
                         break
+                if not decided:                       # réponse très courte, jamais tranchée
+                    yield ndjson({"sources": sources})
+                    if buffer:
+                        yield ndjson({"token": buffer})
         yield ndjson({"done": True})
     except httpx.HTTPError as error:
         yield ndjson({"error": f"Erreur Ollama : {short_error(error)}"})
