@@ -171,7 +171,7 @@ def extract_tables(page) -> list:
     """Tableaux de la page sous forme de lignes 'cellule | cellule'."""
     tables = []
     try:
-        for table in page.find_tables().tables:
+        for table in page.find_tables(strategy="lines").tables:
             lines = []
             for row in table.extract():
                 cells = [(c or "").replace("\n", " ").strip() for c in row]

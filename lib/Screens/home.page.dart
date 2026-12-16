@@ -83,6 +83,21 @@ class HomePage extends StatelessWidget {
             ),
             ListTile(
               leading: Icon(
+                Icons.map_sharp,
+                color: Colors.purpleAccent,
+              ),
+              title: Text("Smart Geo Assistant"),
+              onTap: (){
+                Navigator.pop(context);
+                Navigator.pushNamed(context, '/smart-geo-assist');
+              },
+            ),
+            Divider(
+              height: 20,
+              color: Colors.purple,
+            ),
+            ListTile(
+              leading: Icon(
                 Icons.account_circle,
                 color: Colors.orange,
               ),

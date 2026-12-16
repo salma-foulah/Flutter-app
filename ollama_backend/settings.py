@@ -4,10 +4,10 @@ par exemple (PowerShell) :  $env:VISION_MODEL = "llava"
 import os
 from pathlib import Path
 
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 
 CHAT_MODEL = os.getenv("CHAT_MODEL", "gemma3")               # répond aux questions
-EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")   # transforme le texte en vecteurs (si absent, un modèle "embed" installé est choisi, ex. embeddinggemma)
+EMBED_MODEL = os.getenv("EMBED_MODEL", "embeddinggemma")   # transforme le texte en vecteurs (si absent, un modèle "embed" installé est choisi, ex. embeddinggemma)
 # Décrit les images / infographies. Par défaut : le même modèle que le chat (Gemma 3 en 4b ou plus
 # lit les images). Si ton modèle de chat ne les lit pas (gemma3:1b, gemma2...), change-le ici.
 VISION_MODEL = os.getenv("VISION_MODEL", CHAT_MODEL)

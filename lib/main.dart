@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:fluttersmartapp/Screens/smart_geo_assist_page.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:fluttersmartapp/Screens/login.page.dart';
@@ -28,6 +29,8 @@ class MyApp extends StatelessWidget {
         '/home' : (context)=>HomePage(),
         '/register' : (context)=>RegisterPage(),
         '/ai_chat' :(context)=>const AIChatPage(),
+        '/smart-geo-assist' :(context)=> SmartGeoAssistPage(),
+
       },
     );
   }
